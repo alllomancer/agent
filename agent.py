@@ -13,6 +13,7 @@ from rich.markdown import Markdown
 from rich.panel import Panel
 from rich.table import Table
 
+from onboarding import ensure_configured
 from providers import PROVIDERS
 from session import Session, latest_session, list_sessions, load_session, new_session
 from tools import TOOLS, get_policy, get_tool
@@ -56,25 +57,19 @@ def make_tool_handler(auto_approve: bool):
     return handler
 
 
-def choose_provider(preferred: str | None) -> str:
-    have_claude = bool(os.getenv("ANTHROPIC_API_KEY"))
-    have_openai = bool(os.getenv("OPENAI_API_KEY"))
-
+def choose_provider(preferred: str | None, usable: set[str]) -> str:
     if preferred:
-        if preferred == "claude" and not have_claude:
-            sys.exit("ANTHROPIC_API_KEY not set")
-        if preferred == "openai" and not have_openai:
-            sys.exit("OPENAI_API_KEY not set")
+        if preferred not in usable:
+            sys.exit(
+                f"Provider '{preferred}' is not configured or its key is invalid. "
+                f"Available: {sorted(usable) or 'none'}"
+            )
         return preferred
-
-    if have_claude:
-        return "claude"
-    if have_openai:
+    if "gemini" in usable:
+        return "gemini"
+    if "openai" in usable:
         return "openai"
-    sys.exit(
-        "No API key found. Copy .env.example to .env and set ANTHROPIC_API_KEY "
-        "and/or OPENAI_API_KEY."
-    )
+    sys.exit("No usable provider. Run `python agent.py --setup` to configure keys.")
 
 
 def cmd_sessions_list() -> None:
@@ -112,7 +107,7 @@ def main() -> None:
     load_dotenv()
 
     parser = argparse.ArgumentParser(description="Multi-provider AI agent CLI")
-    parser.add_argument("--provider", choices=["claude", "openai"])
+    parser.add_argument("--provider", choices=["gemini", "openai"])
     parser.add_argument("--yes", action="store_true", help="Auto-approve all tool calls")
     parser.add_argument("--no-stream", action="store_true", help="Disable token streaming")
     parser.add_argument("--continue", dest="continue_", action="store_true",
@@ -121,6 +116,8 @@ def main() -> None:
     parser.add_argument("--list-sessions", action="store_true", help="List saved sessions and exit")
     parser.add_argument("--json", action="store_true",
                         help="Machine-readable single-shot output (prints JSON on stdout)")
+    parser.add_argument("--setup", action="store_true",
+                        help="Force-run the interactive API key setup wizard and exit")
     parser.add_argument("prompt", nargs="*", help="Single-shot prompt. Omit for interactive.")
     args = parser.parse_args()
 
@@ -128,7 +125,15 @@ def main() -> None:
         cmd_sessions_list()
         return
 
-    provider = choose_provider(args.provider)
+    if args.setup:
+        os.environ.pop("GEMINI_API_KEY", None)
+        os.environ.pop("OPENAI_API_KEY", None)
+        usable = ensure_configured(interactive=True, console=console)
+        console.print(f"[green]Done.[/] Configured providers: {', '.join(sorted(usable)) or 'none'}")
+        return
+
+    usable = ensure_configured(interactive=not args.json, console=console)
+    provider = choose_provider(args.provider, usable)
     run = PROVIDERS[provider]
     handler = make_tool_handler(args.yes)
     session = resolve_session(args, provider)

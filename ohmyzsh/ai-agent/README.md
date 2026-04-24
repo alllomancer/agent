@@ -1,6 +1,6 @@
 # ai-agent (oh-my-zsh plugin)
 
-Shell integration for the `ai-agent-cli` Claude/ChatGPT agent.
+Shell integration for the `ai-agent-cli` Gemini/ChatGPT agent.
 
 ## Install
 
@@ -27,7 +27,7 @@ Reload: `source ~/.zshrc` (or open a new terminal).
 ## Commands
 
 - `ai "<prompt>"` — run the agent (auto-detects provider)
-- `ai-claude "<prompt>"` — force Claude
+- `ai-gemini "<prompt>"` — force Gemini
 - `ai-gpt "<prompt>"` — force ChatGPT
 - `ai-cmd "<goal>"` — ask agent to propose a zsh command
 - `ai-explain-last` — explain the previous command in your history
@@ -41,7 +41,7 @@ Tab completion works on all three `ai*` commands (completes `--provider`, `--yes
 
 ```zsh
 ai "list files in ~/Downloads larger than 100MB and write a summary to notes.md"
-ai-claude --yes "curl httpbin.org/get and tell me the origin IP"
+ai-gemini --yes "curl httpbin.org/get and tell me the origin IP"
 ai-cmd "rename all .jpeg files in current dir to .jpg"
 ```
 

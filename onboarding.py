@@ -3,7 +3,7 @@
 On startup the CLI calls `ensure_configured()`, which:
 
   1. Loads `.env` (via dotenv, done by the caller).
-  2. Validates any ANTHROPIC_API_KEY / OPENAI_API_KEY it finds by making
+  2. Validates any GEMINI_API_KEY / OPENAI_API_KEY it finds by making
      a tiny, cheap authenticated request.
   3. If neither provider is configured (no key, or all keys invalid), and
      the terminal is interactive, runs a wizard that collects keys, validates
@@ -24,39 +24,33 @@ from typing import Literal
 ENV_PATH = Path(__file__).resolve().parent / ".env"
 ENV_EXAMPLE_PATH = Path(__file__).resolve().parent / ".env.example"
 
-ProviderName = Literal["claude", "openai"]
+ProviderName = Literal["gemini", "openai"]
 
 
 # ======================================================================
 # Validators
 # ======================================================================
 
-def validate_anthropic_key(key: str) -> tuple[bool, str]:
+def validate_gemini_key(key: str) -> tuple[bool, str]:
     """Return (is_valid, message). A 401/403 means bad key; network or
     quota errors are treated as 'valid enough to try' with a warning."""
-    if not key or not key.startswith("sk-ant-"):
-        return False, "key must start with 'sk-ant-'"
+    if not key:
+        return False, "key is empty"
+    # Google API keys typically start with "AIza" and are ~39 chars, but
+    # we don't enforce that strictly — rely on the live check.
     try:
-        import anthropic
+        from google import genai
     except ImportError:
-        return True, "anthropic package not installed; skipped live check"
+        return True, "google-genai package not installed; skipped live check"
     try:
-        client = anthropic.Anthropic(api_key=key)
-        # Cheapest validation: 1-token message on the smallest model.
-        client.messages.create(
-            model=os.getenv("CLAUDE_MODEL", "claude-3-5-haiku-latest"),
-            max_tokens=1,
-            messages=[{"role": "user", "content": "hi"}],
-        )
+        client = genai.Client(api_key=key)
+        # Listing models is free and validates auth.
+        _ = list(client.models.list())
         return True, "ok"
-    except anthropic.AuthenticationError as e:
-        return False, f"authentication failed: {e}"
-    except anthropic.PermissionDeniedError as e:
-        return False, f"permission denied: {e}"
-    except anthropic.NotFoundError as e:
-        # Wrong model but the key itself is fine.
-        return True, f"key ok, but test model not available: {e}"
     except Exception as e:  # noqa: BLE001
+        msg = str(e).lower()
+        if "api key" in msg or "unauthenticated" in msg or "permission" in msg or "403" in msg or "401" in msg:
+            return False, f"authentication failed: {e}"
         return True, f"key looks structurally valid; live check skipped ({e})"
 
 
@@ -81,8 +75,8 @@ def validate_openai_key(key: str) -> tuple[bool, str]:
 
 
 VALIDATORS = {
-    "claude": ("ANTHROPIC_API_KEY", validate_anthropic_key,
-               "Anthropic (Claude)", "https://console.anthropic.com/settings/keys"),
+    "gemini": ("GEMINI_API_KEY", validate_gemini_key,
+               "Google (Gemini)", "https://aistudio.google.com/apikey"),
     "openai": ("OPENAI_API_KEY", validate_openai_key,
                "OpenAI (ChatGPT)", "https://platform.openai.com/api-keys"),
 }
@@ -150,7 +144,7 @@ def ensure_configured(*, interactive: bool = True, console=None) -> set[Provider
     if not can_prompt:
         hint = (
             "No valid API key found.\n"
-            "Copy .env.example to .env and set ANTHROPIC_API_KEY and/or OPENAI_API_KEY, "
+            "Copy .env.example to .env and set GEMINI_API_KEY and/or OPENAI_API_KEY, "
             "or run `python agent.py` in an interactive terminal to be prompted."
         )
         if problems:

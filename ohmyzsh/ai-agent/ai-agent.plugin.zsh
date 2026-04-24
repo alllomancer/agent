@@ -1,6 +1,6 @@
 # ai-agent oh-my-zsh plugin
 #
-# Exposes the Claude/ChatGPT tool-using agent as a shell function, with
+# Exposes the Gemini/ChatGPT tool-using agent as a shell function, with
 # aliases, tab completion, and a ctrl-x-a keybinding to run the current
 # command line through the agent.
 #
@@ -31,7 +31,7 @@ ai() {
 }
 
 # Provider shortcuts.
-ai-claude() { ai --provider claude "$@" }
+ai-gemini() { ai --provider gemini "$@" }
 ai-gpt()    { ai --provider openai "$@" }
 
 # Ask the agent about the *last* shell command + its exit status.
@@ -97,7 +97,7 @@ bindkey '^Xa' _ai_agent_run_buffer
 _ai() {
   local -a opts
   opts=(
-    '--provider[which LLM provider to use]:provider:(claude openai)'
+    '--provider[which LLM provider to use]:provider:(gemini openai)'
     '--yes[auto-approve shell commands]'
     '(-h --help)'{-h,--help}'[show help]'
     '*::prompt:'
@@ -105,5 +105,5 @@ _ai() {
   _arguments -s $opts
 }
 compdef _ai ai
-compdef _ai ai-claude
+compdef _ai ai-gemini
 compdef _ai ai-gpt

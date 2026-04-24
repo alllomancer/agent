@@ -1,4 +1,4 @@
-"""Provider adapters for Anthropic (Claude) and OpenAI (ChatGPT).
+"""Provider adapters for Google Gemini and OpenAI (ChatGPT).
 
 Each `run_*(user_message, on_tool_call, session, *, stream=False)` runs a
 tool-using loop until the model returns a final text answer. State lives
@@ -41,17 +41,46 @@ class RunResult:
 
 
 # ======================================================================
-# Anthropic (Claude)
+# Google Gemini
 # ======================================================================
 
-def _anthropic_tools_schema() -> list[dict]:
+# Gemini's tool schema is OpenAPI-subset JSON Schema. A few fields the
+# other providers accept (like `additionalProperties`) aren't allowed,
+# so we sanitize per-tool.
+_GEMINI_SCHEMA_DROP = {"additionalProperties", "default"}
+
+
+def _sanitize_schema(schema: dict) -> dict:
+    if not isinstance(schema, dict):
+        return schema
+    out: dict = {}
+    for k, v in schema.items():
+        if k in _GEMINI_SCHEMA_DROP:
+            continue
+        if isinstance(v, dict):
+            out[k] = _sanitize_schema(v)
+        elif isinstance(v, list):
+            out[k] = [_sanitize_schema(x) if isinstance(x, dict) else x for x in v]
+        else:
+            out[k] = v
+    # Gemini requires object schemas to have at least one property; fake one if empty.
+    if out.get("type") == "object" and not out.get("properties"):
+        out["properties"] = {"_unused": {"type": "string"}}
+    return out
+
+
+def _gemini_function_declarations() -> list[dict]:
     return [
-        {"name": n, "description": s["description"], "input_schema": s["input_schema"]}
+        {
+            "name": n,
+            "description": s["description"],
+            "parameters": _sanitize_schema(s["input_schema"]),
+        }
         for n, s in TOOLS.items()
     ]
 
 
-def run_claude(
+def run_gemini(
     user_message: str,
     on_tool_call: ToolHandler,
     session: Session,
@@ -59,78 +88,99 @@ def run_claude(
     stream: bool = False,
     max_steps: int = 12,
 ) -> RunResult:
-    import anthropic
+    from google import genai
+    from google.genai import types
 
-    client = anthropic.Anthropic()
-    model = os.getenv("CLAUDE_MODEL", "claude-sonnet-4-5")
-    tools = _anthropic_tools_schema()
+    api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+    client = genai.Client(api_key=api_key)
+    model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+
+    tools_cfg = [types.Tool(function_declarations=_gemini_function_declarations())]
+    config = types.GenerateContentConfig(
+        system_instruction=SYSTEM_PROMPT,
+        tools=tools_cfg,
+    )
 
     # Seed new user turn.
-    session.append_message({"role": "user", "content": user_message})
+    session.append_message({"role": "user", "parts": [{"text": user_message}]})
 
     total_in = total_out = 0
     final_text = ""
 
     for _ in range(max_steps):
-        kwargs = dict(
-            model=model, max_tokens=4096, system=SYSTEM_PROMPT,
-            tools=tools, messages=session.messages,
-        )
-        content_blocks: list[Any] = []
-        stop_reason = None
-
         if stream:
-            with client.messages.stream(**kwargs) as s:
-                for text in s.text_stream:
-                    sys.stdout.write(text)
-                    sys.stdout.flush()
+            assembled_parts: list[dict] = []
+            usage = None
+            stream_iter = client.models.generate_content_stream(
+                model=model, contents=session.messages, config=config,
+            )
+            for chunk in stream_iter:
+                if chunk.usage_metadata is not None:
+                    usage = chunk.usage_metadata
+                for cand in (chunk.candidates or []):
+                    for part in (cand.content.parts or []):
+                        if getattr(part, "text", None):
+                            sys.stdout.write(part.text)
+                            sys.stdout.flush()
+                            assembled_parts.append({"text": part.text})
+                        elif getattr(part, "function_call", None):
+                            fc = part.function_call
+                            assembled_parts.append({
+                                "function_call": {
+                                    "name": fc.name,
+                                    "args": dict(fc.args or {}),
+                                }
+                            })
+            if any("text" in p for p in assembled_parts):
                 sys.stdout.write("\n")
-                final = s.get_final_message()
-            content_blocks = list(final.content)
-            stop_reason = final.stop_reason
-            total_in += final.usage.input_tokens
-            total_out += final.usage.output_tokens
+            parts_out = assembled_parts
         else:
-            resp = client.messages.create(**kwargs)
-            content_blocks = list(resp.content)
-            stop_reason = resp.stop_reason
-            total_in += resp.usage.input_tokens
-            total_out += resp.usage.output_tokens
+            resp = client.models.generate_content(
+                model=model, contents=session.messages, config=config,
+            )
+            usage = resp.usage_metadata
+            parts_out = []
+            for cand in (resp.candidates or []):
+                for part in (cand.content.parts or []):
+                    if getattr(part, "text", None):
+                        parts_out.append({"text": part.text})
+                    elif getattr(part, "function_call", None):
+                        fc = part.function_call
+                        parts_out.append({
+                            "function_call": {
+                                "name": fc.name,
+                                "args": dict(fc.args or {}),
+                            }
+                        })
 
-        # Store assistant turn (convert Block objects -> dicts for persistence).
-        assistant_content = [_block_to_dict(b) for b in content_blocks]
-        session.append_message({"role": "assistant", "content": assistant_content})
+        if usage is not None:
+            total_in += getattr(usage, "prompt_token_count", 0) or 0
+            total_out += getattr(usage, "candidates_token_count", 0) or 0
 
-        if stop_reason != "tool_use":
-            final_text = "\n".join(
-                b["text"] for b in assistant_content if b.get("type") == "text"
-            ).strip()
+        session.append_message({"role": "model", "parts": parts_out})
+
+        tool_calls = [p["function_call"] for p in parts_out if "function_call" in p]
+        if not tool_calls:
+            final_text = "".join(p["text"] for p in parts_out if "text" in p).strip()
             break
 
-        # Execute each tool_use block.
-        tool_results = []
-        for b in assistant_content:
-            if b.get("type") != "tool_use":
-                continue
-            result = on_tool_call(b["name"], b.get("input") or {})
-            tool_results.append({
-                "type": "tool_result",
-                "tool_use_id": b["id"],
-                "content": result,
+        # Dispatch each function call and send results back.
+        response_parts = []
+        for call in tool_calls:
+            result = on_tool_call(call["name"], call.get("args") or {})
+            response_parts.append({
+                "function_response": {
+                    "name": call["name"],
+                    "response": {"content": result},
+                }
             })
-        session.append_message({"role": "user", "content": tool_results})
+        session.append_message({"role": "user", "parts": response_parts})
     else:
         final_text = "[agent] max steps reached without final answer"
 
     result = RunResult(final_text, total_in, total_out, model)
     session.append_usage(total_in, total_out, result.cost_usd)
     return result
-
-
-def _block_to_dict(block: Any) -> dict:
-    if hasattr(block, "model_dump"):
-        return block.model_dump(exclude_none=True)
-    return dict(block)  # fallback
 
 
 # ======================================================================
@@ -165,7 +215,6 @@ def run_openai(
     model = os.getenv("OPENAI_MODEL", "gpt-4o")
     tools = _openai_tools_schema()
 
-    # First message: prepend system prompt if session is fresh.
     if not session.messages:
         session.append_message({"role": "system", "content": SYSTEM_PROMPT})
     session.append_message({"role": "user", "content": user_message})
@@ -256,6 +305,6 @@ def _openai_stream_turn(client, model: str, messages: list[dict], tools: list[di
 
 
 PROVIDERS: dict[str, Callable[..., RunResult]] = {
-    "claude": run_claude,
+    "gemini": run_gemini,
     "openai": run_openai,
 }

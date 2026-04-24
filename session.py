@@ -136,10 +136,12 @@ def latest_session(provider: str | None = None) -> Session | None:
 # ---------- Pricing (per 1M tokens, USD) ----------
 # These are rough defaults; override via env vars if needed.
 _PRICING = {
-    "claude-sonnet-4-5":   (3.00, 15.00),
-    "claude-opus-4":       (15.00, 75.00),
-    "claude-3-5-sonnet":   (3.00, 15.00),
-    "claude-3-5-haiku":    (0.80, 4.00),
+    "gemini-2.5-pro":      (1.25, 10.00),
+    "gemini-2.5-flash":    (0.30, 2.50),
+    "gemini-2.5-flash-lite": (0.10, 0.40),
+    "gemini-2.0-flash":    (0.10, 0.40),
+    "gemini-1.5-pro":      (1.25, 5.00),
+    "gemini-1.5-flash":    (0.075, 0.30),
     "gpt-4o":              (2.50, 10.00),
     "gpt-4o-mini":         (0.15, 0.60),
     "gpt-4-turbo":         (10.00, 30.00),
