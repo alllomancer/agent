@@ -1,0 +1,10 @@
+anthropic>=0.39.0
+openai>=1.54.0
+python-dotenv>=1.0.1
+rich>=13.9.0
+requests>=2.32.0
+# Optional: enables mcp.json server integration. Remove if you don't want it.
+mcp>=1.0.0
+
+# Dev / testing
+pytest>=8.0.0
